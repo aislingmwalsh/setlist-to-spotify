@@ -12,13 +12,24 @@ import {
   setOAuthStateCookie,
   setSessionCookie,
 } from './middleware/auth.js';
-import { getRecentSetlists, searchArtists } from './services/setlistfm.js';
-import { aggregateSetlists } from './services/aggregator.js';
 import {
+  getRecentSetlists,
+  resolveArtistAndSetlists,
+  searchArtists,
+} from './services/setlistfm.js';
+import { aggregateSetlists } from './services/aggregator.js';
+import { parseLineupText, searchFestivalLineup } from './services/gemini.js';
+import {
+  appendTracksToPlaylist,
   buildAuthorizeUrl,
+  createEmptyPlaylist,
   createSetlistPlaylist,
   exchangeCodeForTokens,
   getCurrentUser,
+  getPlaylistExistingUris,
+  listUserPlaylists,
+  matchArtistSetlistTracks,
+  searchArtistFallbackTracks,
 } from './services/spotify.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -141,6 +152,19 @@ app.get('/api/artists/:mbid/setlists', async (req, res, next) => {
 });
 
 // --- Spotify Playlist Creation ---
+app.get('/api/playlists', async (req, res, next) => {
+  try {
+    const session = getSession(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Please connect your Spotify account first.' });
+    }
+    const playlists = await listUserPlaylists(session);
+    return res.json({ playlists });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 app.post('/api/playlists', async (req, res, next) => {
   try {
     const session = getSession(req);
@@ -164,6 +188,255 @@ app.post('/api/playlists', async (req, res, next) => {
     return res.status(201).json(result);
   } catch (err) {
     return next(err);
+  }
+});
+
+// --- Festival Mode APIs ---
+app.post('/api/festivals/search', async (req, res, next) => {
+  try {
+    const query = String(req.body?.query || '').trim();
+    const result = await searchFestivalLineup(query);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post('/api/festivals/parse', (req, res) => {
+  const text = String(req.body?.text || '');
+  const artists = parseLineupText(text);
+  return res.json({ artists });
+});
+
+app.post('/api/festivals/playlist', async (req, res) => {
+  const session = getSession(req);
+  if (!session) {
+    return res.status(401).json({ error: 'Please connect your Spotify account first.' });
+  }
+
+  const {
+    mode = 'new',
+    existingPlaylistId = '',
+    playlistName = '',
+    description = '',
+    isPublic = true,
+    orderMode = 'interleaved',
+    artists = [],
+    excludeTapes = true,
+    excludeCovers = false,
+  } = req.body || {};
+
+  if (!Array.isArray(artists) || artists.length === 0) {
+    return res.status(400).json({ error: 'Please select at least one artist.' });
+  }
+
+  if (mode === 'existing' && !existingPlaylistId) {
+    return res.status(400).json({ error: 'Please choose an existing Spotify playlist to update.' });
+  }
+
+  const cleanArtists = artists
+    .slice(0, 60)
+    .map((a) => ({
+      name: String(a?.name || '').trim(),
+      songCount: Math.min(Math.max(Number(a?.songCount) || 5, 1), 15),
+    }))
+    .filter((a) => a.name.length > 0);
+
+  if (cleanArtists.length === 0) {
+    return res.status(400).json({ error: 'Please select at least one valid artist.' });
+  }
+
+  // Stream live progress via Server-Sent Events (SSE)
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+  });
+
+  const sendEvent = (event, payload) => {
+    if (clientClosed) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    let existingUris = new Set();
+    let targetPlaylist = null;
+
+    if (mode === 'existing') {
+      sendEvent('progress', {
+        phase: 'existing',
+        current: 0,
+        total: cleanArtists.length,
+        message: 'Reading existing tracks from your Spotify playlist…',
+      });
+      existingUris = await getPlaylistExistingUris(session, existingPlaylistId);
+      targetPlaylist = {
+        id: existingPlaylistId,
+        name: playlistName || 'Updated Festival Playlist',
+        url: `https://open.spotify.com/playlist/${existingPlaylistId}`,
+        isPublic: Boolean(isPublic),
+      };
+    }
+
+    const perArtistBuckets = [];
+    const artistSummary = [];
+
+    for (let i = 0; i < cleanArtists.length; i += 1) {
+      if (clientClosed) return;
+      const artist = cleanArtists[i];
+
+      sendEvent('progress', {
+        phase: 'artist',
+        current: i + 1,
+        total: cleanArtists.length,
+        artistName: artist.name,
+        message: `Fetching ${i + 1} of ${cleanArtists.length}: ${artist.name}…`,
+      });
+
+      const resolved = await resolveArtistAndSetlists(artist.name, { limit: 5 });
+      let matched = [];
+      let source = 'setlist';
+      let note = '';
+
+      if (resolved.matched && resolved.aggregated?.tracks?.length > 0) {
+        const filtered = resolved.aggregated.tracks.filter((track) => {
+          if (excludeTapes && track.isTape) return false;
+          if (excludeCovers && track.coverArtist) return false;
+          return true;
+        });
+
+        // Sort by most played across last 5 shows so top N picks their core hits
+        const byMostPlayed = [...filtered].sort((a, b) => {
+          if (b.count !== a.count) return b.count - a.count;
+          if (a.avgPosition !== b.avgPosition) return a.avgPosition - b.avgPosition;
+          return a.name.localeCompare(b.name);
+        });
+
+        const matchRes = await matchArtistSetlistTracks(
+          session,
+          resolved.artist?.name || artist.name,
+          byMostPlayed,
+          artist.songCount
+        );
+        matched = matchRes.matched;
+      }
+
+      // Auto-fallback to Spotify search tracks if no setlists or 0 matched songs
+      if (matched.length === 0) {
+        source = 'spotify_fallback';
+        note = resolved.reason || 'No setlists found';
+        try {
+          matched = await searchArtistFallbackTracks(
+            session,
+            artist.name,
+            Math.min(artist.songCount, 5)
+          );
+        } catch (fallbackErr) {
+          note = fallbackErr.message || 'Spotify fallback failed';
+        }
+      }
+
+      if (matched.length === 0) {
+        source = 'none';
+      }
+
+      perArtistBuckets.push(matched);
+      artistSummary.push({
+        name: resolved.artist?.name || artist.name,
+        requested: artist.songCount,
+        found: matched.length,
+        source,
+        note,
+      });
+    }
+
+    // Arrange tracks according to chosen order mode
+    const ordered = [];
+    if (orderMode === 'interleaved') {
+      const maxLen = Math.max(0, ...perArtistBuckets.map((b) => b.length));
+      for (let round = 0; round < maxLen; round += 1) {
+        for (const bucket of perArtistBuckets) {
+          if (bucket[round]) ordered.push(bucket[round]);
+        }
+      }
+    } else {
+      for (const bucket of perArtistBuckets) {
+        ordered.push(...bucket);
+      }
+    }
+
+    // Deduplicate against itself and existing playlist URIs
+    const seen = new Set(existingUris);
+    const urisToAdd = [];
+    let skippedDuplicates = 0;
+
+    for (const track of ordered) {
+      if (!track?.uri) continue;
+      if (seen.has(track.uri)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      seen.add(track.uri);
+      urisToAdd.push(track.uri);
+    }
+
+    if (mode === 'new') {
+      if (urisToAdd.length === 0) {
+        sendEvent('error', { error: 'Could not find any playable Spotify tracks for the selected artists.' });
+        res.end();
+        return;
+      }
+      sendEvent('progress', {
+        phase: 'saving',
+        current: cleanArtists.length,
+        total: cleanArtists.length,
+        message: `Creating playlist and adding ${urisToAdd.length} songs…`,
+      });
+      targetPlaylist = await createEmptyPlaylist(session, {
+        playlistName: playlistName.trim() || 'Festival Mix — Setlist to Spotify',
+        description:
+          description.trim() ||
+          `Festival playlist (${cleanArtists.length} artists) built from recent setlist.fm shows + Spotify fallbacks.`,
+        isPublic,
+      });
+    } else {
+      sendEvent('progress', {
+        phase: 'saving',
+        current: cleanArtists.length,
+        total: cleanArtists.length,
+        message:
+          urisToAdd.length > 0
+            ? `Adding ${urisToAdd.length} new songs to your playlist…`
+            : 'All matching songs are already in this playlist!',
+      });
+    }
+
+    if (urisToAdd.length > 0) {
+      await appendTracksToPlaylist(session, targetPlaylist.id, urisToAdd);
+    }
+
+    sendEvent('done', {
+      playlist: targetPlaylist,
+      stats: {
+        mode,
+        artistsProcessed: cleanArtists.length,
+        added: urisToAdd.length,
+        skippedDuplicates,
+        setlistArtists: artistSummary.filter((a) => a.source === 'setlist').length,
+        fallbackArtists: artistSummary.filter((a) => a.source === 'spotify_fallback').length,
+        missingArtists: artistSummary.filter((a) => a.source === 'none').length,
+      },
+      artistSummary,
+    });
+    res.end();
+  } catch (err) {
+    console.error('[Festival playlist SSE error]', err);
+    sendEvent('error', { error: err.message || 'Failed to build festival playlist.' });
+    res.end();
   }
 });
 

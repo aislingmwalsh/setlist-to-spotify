@@ -6,7 +6,13 @@ import { updateSession } from '../middleware/auth.js';
 const ACCOUNTS_BASE = 'https://accounts.spotify.com';
 const API_BASE = 'https://api.spotify.com/v1';
 
-const SCOPES = ['playlist-modify-public', 'playlist-modify-private', 'user-read-private'].join(' ');
+const SCOPES = [
+  'playlist-modify-public',
+  'playlist-modify-private',
+  'playlist-read-private',
+  'playlist-read-collaborative',
+  'user-read-private',
+].join(' ');
 
 export function ensureSpotifyConfigured() {
   if (!config.spotifyClientId || !config.spotifyClientSecret) {
@@ -335,5 +341,146 @@ export async function createSetlistPlaylist(
     },
     unmatchedTracks,
     matchedTracks,
+  };
+}
+
+export async function listUserPlaylists(session) {
+  const user = await getCurrentUser(session);
+  const data = await spotifyFetch(session, '/me/playlists?limit=50');
+  const items = Array.isArray(data?.items) ? data.items : [];
+
+  return items
+    .filter((p) => p && (p.owner?.id === user.id || p.collaborative))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description || '',
+      isPublic: Boolean(p.public),
+      tracksTotal: p.items?.total ?? p.tracks?.total ?? 0,
+      imageUrl: p.images?.[p.images.length - 1]?.url || p.images?.[0]?.url || null,
+      url: p.external_urls?.spotify || `https://open.spotify.com/playlist/${p.id}`,
+    }));
+}
+
+export async function getPlaylistExistingUris(session, playlistId) {
+  const uris = new Set();
+  let nextPath = `/playlists/${encodeURIComponent(playlistId)}/items?limit=100`;
+  let guard = 0;
+
+  while (nextPath && guard < 20) {
+    guard += 1;
+    const data = await spotifyFetch(session, nextPath);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const entry of items) {
+      const uri = entry?.item?.uri || entry?.track?.uri;
+      if (uri) uris.add(uri);
+    }
+
+    if (data?.next && data.next.startsWith(API_BASE)) {
+      nextPath = data.next.slice(API_BASE.length);
+    } else {
+      nextPath = null;
+    }
+  }
+
+  return uris;
+}
+
+export async function searchArtistFallbackTracks(session, artistName, count = 5) {
+  const params = new URLSearchParams({
+    q: `artist:${artistName}`,
+    type: 'track',
+    limit: '10',
+  });
+
+  const data = await spotifyFetch(session, `/search?${params.toString()}`);
+  let items = data?.tracks?.items || [];
+
+  // Fallback loose search if field-filtered search returns nothing
+  if (items.length === 0) {
+    const looseParams = new URLSearchParams({
+      q: artistName,
+      type: 'track',
+      limit: '10',
+    });
+    const looseData = await spotifyFetch(session, `/search?${looseParams.toString()}`);
+    items = looseData?.tracks?.items || [];
+  }
+
+  const normArtist = normalizeSongKey(artistName);
+  const scored = items
+    .map((item) => {
+      const artistNames = (item.artists || []).map((a) => normalizeSongKey(a.name));
+      let score = 0;
+      if (artistNames.some((n) => n === normArtist)) score += 60;
+      else if (artistNames.some((n) => n.includes(normArtist) || normArtist.includes(n))) score += 25;
+      else score -= 30;
+
+      const lower = (item.name || '').toLowerCase();
+      if (lower.includes('karaoke') || lower.includes('tribute')) score -= 60;
+      if (lower.includes('live at') || lower.includes(' - live')) score -= 6;
+      score += Math.min(15, (item.popularity || 0) / 7);
+      return { item, score };
+    })
+    .filter(({ score }) => score >= 10)
+    .sort((a, b) => b.score - a.score);
+
+  const seenTitles = new Set();
+  const tracks = [];
+  for (const { item } of scored) {
+    const titleKey = normalizeSongKey(item.name);
+    if (!titleKey || seenTitles.has(titleKey)) continue;
+    seenTitles.add(titleKey);
+    tracks.push({
+      matched: true,
+      setlistName: item.name,
+      uri: item.uri,
+      spotifyId: item.id,
+      spotifyName: item.name,
+      spotifyArtists: (item.artists || []).map((a) => a.name).join(', '),
+      spotifyUrl: item.external_urls?.spotify || null,
+      fallback: true,
+    });
+    if (tracks.length >= count) break;
+  }
+
+  return tracks;
+}
+
+export async function matchArtistSetlistTracks(session, artistName, setlistTracks, limit = 5) {
+  const chosen = setlistTracks.slice(0, limit);
+  const matchResults = await runWithConcurrency(chosen, 3, (track) =>
+    searchSingleTrack(session, track, artistName)
+  );
+  return {
+    matched: matchResults.filter((r) => r.matched),
+    unmatched: matchResults.filter((r) => !r.matched),
+  };
+}
+
+export async function appendTracksToPlaylist(session, playlistId, uris) {
+  for (let i = 0; i < uris.length; i += 100) {
+    const chunk = uris.slice(i, i + 100);
+    await spotifyFetch(session, `/playlists/${encodeURIComponent(playlistId)}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ uris: chunk }),
+    });
+  }
+}
+
+export async function createEmptyPlaylist(session, { playlistName, description, isPublic }) {
+  const playlist = await spotifyFetch(session, '/me/playlists', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: playlistName,
+      description: description || 'Built with Setlist to Spotify.',
+      public: Boolean(isPublic),
+    }),
+  });
+  return {
+    id: playlist.id,
+    name: playlist.name,
+    url: playlist.external_urls?.spotify || `https://open.spotify.com/playlist/${playlist.id}`,
+    isPublic: Boolean(isPublic),
   };
 }

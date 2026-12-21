@@ -21,3 +21,5 @@ services:
         sync: false
       - key: SPOTIFY_REDIRECT_URI
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false

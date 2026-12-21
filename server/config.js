@@ -29,12 +29,14 @@ export const config = {
   setlistFmApiKey: process.env.SETLIST_FM_API_KEY?.trim() || '',
   spotifyClientId: process.env.SPOTIFY_CLIENT_ID?.trim() || '',
   spotifyClientSecret: process.env.SPOTIFY_CLIENT_SECRET?.trim() || '',
+  geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
 };
 
 export function getSetupStatus() {
   return {
     setlistFmConfigured: Boolean(config.setlistFmApiKey),
     spotifyConfigured: Boolean(config.spotifyClientId && config.spotifyClientSecret),
+    geminiConfigured: Boolean(config.geminiApiKey),
     redirectUri: config.redirectUri,
     isProduction: config.isProduction,
   };

@@ -1,9 +1,13 @@
 import { config } from '../config.js';
+import { aggregateSetlists, normalizeSongKey } from './aggregator.js';
 
 const BASE_URL = 'https://api.setlist.fm/rest/1.0';
-const CACHE_TTL_MS = 1000 * 60 * 5; // 5 minutes
+const CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours (setlists rarely change minute-to-minute)
+const MIN_REQUEST_INTERVAL_MS = 650; // polite throttling to avoid setlist.fm 429 limits
 
 const cache = new Map();
+let requestChain = Promise.resolve();
+let lastRequestAt = 0;
 
 function getCached(key) {
   const entry = cache.get(key);
@@ -16,14 +20,29 @@ function getCached(key) {
 }
 
 function setCached(key, data) {
-  if (cache.size > 200) {
+  if (cache.size > 500) {
     const oldestKey = cache.keys().next().value;
     cache.delete(oldestKey);
   }
   cache.set(key, { data, timestamp: Date.now() });
 }
 
-async function setlistFetch(path) {
+function scheduleRequest(fn) {
+  const run = async () => {
+    const elapsed = Date.now() - lastRequestAt;
+    if (elapsed < MIN_REQUEST_INTERVAL_MS) {
+      await new Promise((resolve) => setTimeout(resolve, MIN_REQUEST_INTERVAL_MS - elapsed));
+    }
+    lastRequestAt = Date.now();
+    return fn();
+  };
+
+  const result = requestChain.then(run, run);
+  requestChain = result.catch(() => {});
+  return result;
+}
+
+async function setlistFetch(path, retries = 2) {
   if (!config.setlistFmApiKey) {
     const err = new Error(
       'SETLIST_FM_API_KEY is not configured. Add it to your .env file (or host environment variables).'
@@ -34,22 +53,29 @@ async function setlistFetch(path) {
   }
 
   const cached = getCached(path);
-  if (cached) return cached;
+  if (cached !== null) return cached;
 
   const url = `${BASE_URL}${path}`;
-  const response = await fetch(url, {
-    headers: {
-      'x-api-key': config.setlistFmApiKey,
-      Accept: 'application/json',
-      'User-Agent': 'SetlistToSpotify/1.0',
-    },
-  });
+  const response = await scheduleRequest(() =>
+    fetch(url, {
+      headers: {
+        'x-api-key': config.setlistFmApiKey,
+        Accept: 'application/json',
+        'User-Agent': 'SetlistToSpotify/1.0',
+      },
+    })
+  );
 
   if (response.status === 404) {
     return null;
   }
 
   if (response.status === 429) {
+    if (retries > 0) {
+      const waitMs = (3 - retries) * 1800;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      return setlistFetch(path, retries - 1);
+    }
     const err = new Error('setlist.fm rate limit reached. Please wait a few seconds and try again.');
     err.status = 429;
     throw err;
@@ -193,4 +219,46 @@ export async function getRecentSetlists(mbid, limit = 5) {
     artist: artistInfo,
     setlists: collected,
   };
+}
+
+export async function resolveArtistAndSetlists(artistName, { limit = 5, mbid = null } = {}) {
+  try {
+    let targetMbid = mbid;
+    let resolvedArtist = null;
+
+    if (!targetMbid) {
+      const candidates = await searchArtists(artistName);
+      if (candidates.length === 0) {
+        return { matched: false, artistName, reason: 'Artist not found on setlist.fm' };
+      }
+      const normQuery = normalizeSongKey(artistName);
+      const exact = candidates.find((c) => normalizeSongKey(c.name) === normQuery);
+      resolvedArtist = exact || candidates[0];
+      targetMbid = resolvedArtist.mbid;
+    }
+
+    const { artist, setlists } = await getRecentSetlists(targetMbid, limit);
+    if (!setlists || setlists.length === 0) {
+      return {
+        matched: false,
+        artistName,
+        artist: artist || resolvedArtist,
+        reason: 'No recent setlists found on setlist.fm',
+      };
+    }
+
+    const aggregated = aggregateSetlists(setlists);
+    return {
+      matched: true,
+      artist: artist || resolvedArtist,
+      setlists,
+      aggregated,
+    };
+  } catch (err) {
+    return {
+      matched: false,
+      artistName,
+      reason: err.message || 'setlist.fm lookup failed',
+    };
+  }
 }

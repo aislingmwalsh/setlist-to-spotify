@@ -6,8 +6,10 @@ import ArtistSearch from './components/ArtistSearch.jsx';
 import SetlistPreview from './components/SetlistPreview.jsx';
 import TrackList from './components/TrackList.jsx';
 import PlaylistModal from './components/PlaylistModal.jsx';
+import FestivalBuilder from './components/FestivalBuilder.jsx';
 
 export default function App() {
+  const [appMode, setAppMode] = useState('single');
   const [setupStatus, setSetupStatus] = useState(null);
   const [user, setUser] = useState(null);
   const [authNotice, setAuthNotice] = useState(null);
@@ -186,76 +188,105 @@ export default function App() {
           </div>
         )}
 
-        <section className="hero">
-          <h1>
-            Turn the last 5 shows into a <span className="hero-accent">Spotify playlist</span>
-          </h1>
-          <p className="hero-subtitle">
-            Search any artist to pull their 5 most recent setlists from setlist.fm, ordered by
-            typical concert flow with play frequency badges.
-          </p>
-          <ArtistSearch onSelectArtist={handleSelectArtist} />
-        </section>
-
-        {error && (
-          <div className="banner banner-error" role="alert">
-            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '0.15rem' }} />
-            <div className="banner-body">{error}</div>
+        <div className="mode-switch-wrap">
+          <div className="segmented" role="tablist" aria-label="Playlist builder mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appMode === 'single'}
+              className={appMode === 'single' ? 'is-active' : ''}
+              onClick={() => setAppMode('single')}
+            >
+              Single Artist
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appMode === 'festival'}
+              className={appMode === 'festival' ? 'is-active' : ''}
+              onClick={() => setAppMode('festival')}
+            >
+              Festival Mode
+            </button>
           </div>
-        )}
+        </div>
 
-        {loadingSetlists && (
-          <div className="loading-card" role="status">
-            <Loader2 size={28} className="spin" aria-hidden="true" />
-            <span>Fetching the last 5 setlists for {selectedArtist?.name}…</span>
-          </div>
-        )}
-
-        {!loadingSetlists && setlists.length > 0 && (
+        {appMode === 'festival' ? (
+          <FestivalBuilder user={user} setupStatus={setupStatus} />
+        ) : (
           <>
-            <div className="artist-bar">
-              <div>
-                <h2>{selectedArtist?.name}</h2>
-                <p className="artist-bar-meta">
-                  {allTracks.length} unique songs across the last {totalShows} shows
-                </p>
+            <section className="hero">
+              <h1>
+                Turn the last 5 shows into a <span className="hero-accent">Spotify playlist</span>
+              </h1>
+              <p className="hero-subtitle">
+                Search any artist to pull their 5 most recent setlists from setlist.fm, ordered by
+                typical concert flow with play frequency badges.
+              </p>
+              <ArtistSearch onSelectArtist={handleSelectArtist} />
+            </section>
+
+            {error && (
+              <div className="banner banner-error" role="alert">
+                <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '0.15rem' }} />
+                <div className="banner-body">{error}</div>
               </div>
-              {selectedArtist?.url && (
-                <a
-                  href={selectedArtist.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-secondary btn-sm"
-                >
-                  View on setlist.fm
-                  <ExternalLink size={14} aria-hidden="true" />
-                </a>
-              )}
-            </div>
+            )}
 
-            <SetlistPreview setlists={setlists} />
+            {loadingSetlists && (
+              <div className="loading-card" role="status">
+                <Loader2 size={28} className="spin" aria-hidden="true" />
+                <span>Fetching the last 5 setlists for {selectedArtist?.name}…</span>
+              </div>
+            )}
 
-            <TrackList
-              tracks={visibleTracks}
-              totalShows={totalShows}
-              sortMode={sortMode}
-              onSortModeChange={setSortMode}
-              minAppearances={minAppearances}
-              onMinAppearancesChange={setMinAppearances}
-              excludeTapes={excludeTapes}
-              onExcludeTapesChange={setExcludeTapes}
-              excludeCovers={excludeCovers}
-              onExcludeCoversChange={setExcludeCovers}
-              selectedKeys={selectedKeys}
-              onToggleTrack={handleToggleTrack}
-              onSelectAllVisible={handleSelectAllVisible}
-              onClearVisible={handleClearVisible}
-            />
+            {!loadingSetlists && setlists.length > 0 && (
+              <>
+                <div className="artist-bar">
+                  <div>
+                    <h2>{selectedArtist?.name}</h2>
+                    <p className="artist-bar-meta">
+                      {allTracks.length} unique songs across the last {totalShows} shows
+                    </p>
+                  </div>
+                  {selectedArtist?.url && (
+                    <a
+                      href={selectedArtist.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-secondary btn-sm"
+                    >
+                      View on setlist.fm
+                      <ExternalLink size={14} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+
+                <SetlistPreview setlists={setlists} />
+
+                <TrackList
+                  tracks={visibleTracks}
+                  totalShows={totalShows}
+                  sortMode={sortMode}
+                  onSortModeChange={setSortMode}
+                  minAppearances={minAppearances}
+                  onMinAppearancesChange={setMinAppearances}
+                  excludeTapes={excludeTapes}
+                  onExcludeTapesChange={setExcludeTapes}
+                  excludeCovers={excludeCovers}
+                  onExcludeCoversChange={setExcludeCovers}
+                  selectedKeys={selectedKeys}
+                  onToggleTrack={handleToggleTrack}
+                  onSelectAllVisible={handleSelectAllVisible}
+                  onClearVisible={handleClearVisible}
+                />
+              </>
+            )}
           </>
         )}
       </main>
 
-      {!loadingSetlists && setlists.length > 0 && (
+      {appMode === 'single' && !loadingSetlists && setlists.length > 0 && (
         <div className="action-bar" role="region" aria-label="Create playlist action bar">
           <span className="action-bar-summary">
             <strong>{tracksToCreate.length}</strong> songs ready for Spotify
