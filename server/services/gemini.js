@@ -65,6 +65,24 @@ function extractJsonObject(text) {
   }
 }
 
+async function callGemini(prompt, { useSearch = true } = {}) {
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+    },
+  };
+  if (useSearch) {
+    body.tools = [{ google_search: {} }];
+  }
+
+  return fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(config.geminiApiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 export async function searchFestivalLineup(query) {
   if (!config.geminiApiKey) {
     const err = new Error(
@@ -94,20 +112,24 @@ export async function searchFestivalLineup(query) {
     `- Order roughly from headliners/top-billed to smaller acts.`,
   ].join('\n');
 
-  const response = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(config.geminiApiKey)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      tools: [{ google_search: {} }],
-      generationConfig: {
-        temperature: 0.2,
-      },
-    }),
-  });
+  let usedSearch = true;
+  let response = await callGemini(prompt, { useSearch: true });
+
+  // Free-tier Gemini keys often have 0 quota for google_search grounding (returns 429).
+  // Automatically fall back to standard Gemini generation without search grounding.
+  if (response.status === 429 || response.status === 403) {
+    const firstErrText = await response.text().catch(() => '');
+    console.warn(`[Gemini search grounding ${response.status}] Falling back without search:`, firstErrText);
+    usedSearch = false;
+    response = await callGemini(prompt, { useSearch: false });
+  }
 
   if (response.status === 429) {
-    const err = new Error('Gemini API rate limit reached. Please wait a moment and try again.');
+    const text = await response.text().catch(() => '');
+    console.error('[Gemini API 429]', text);
+    const err = new Error(
+      'Gemini API free-tier quota or rate limit reached. Wait a minute and try again, or use Paste Lineup.'
+    );
     err.status = 429;
     throw err;
   }
@@ -140,7 +162,13 @@ export async function searchFestivalLineup(query) {
     artists = dedupeArtists(parsed.artists).slice(0, 60);
   } else {
     artists = parseLineupText(rawText).slice(0, 60);
-    notes = 'Parsed from web search results. Please double-check the artist list.';
+    notes = 'Parsed from AI results. Please double-check the artist list.';
+  }
+
+  if (!usedSearch) {
+    const fallbackNote =
+      'Generated without live web search (free-tier search grounding quota hit) — please verify recent lineup additions.';
+    notes = notes ? `${notes} (${fallbackNote})` : fallbackNote;
   }
 
   // Extract grounding source links for attribution
