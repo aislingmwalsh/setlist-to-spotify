@@ -63,6 +63,7 @@ async function setlistFetch(path, retries = 2) {
         Accept: 'application/json',
         'User-Agent': 'SetlistToSpotify/1.0',
       },
+      signal: AbortSignal.timeout(15000),
     })
   );
 
