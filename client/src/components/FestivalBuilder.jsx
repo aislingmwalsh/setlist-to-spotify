@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   ExternalLink,
+  Info,
   ListMusic,
   Loader2,
   Plus,
@@ -10,15 +11,24 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   buildFestivalPlaylistStream,
   fetchUserPlaylists,
+  identifyFestivalArtists,
   parseLineupText,
   searchFestivalLineup,
 } from '../api.js';
 
 const DRAFT_STORAGE_KEY = 's2s_festival_draft_v1';
+
+const ACT_TYPE_LABEL = {
+  live: 'Live Act',
+  hybrid: 'Live & DJ',
+  dj: 'DJ Set',
+  unknown: 'Unclassified',
+};
 
 function loadDraft() {
   try {
@@ -44,8 +54,11 @@ export default function FestivalBuilder({ user, setupStatus }) {
   const [lineupNotes, setLineupNotes] = useState(initialDraft?.notes || '');
   const [sources, setSources] = useState(initialDraft?.sources || []);
 
-  // Each item: { id, name, selected, songCount }
+  // Each item: { id, name, selected, songCount, actType?, genres?, bio? }
   const [artists, setArtists] = useState(initialDraft?.artists || []);
+  const [identifying, setIdentifying] = useState(false);
+  const [infoArtistId, setInfoArtistId] = useState(null);
+  const infoDialogRef = useRef(null);
   const [defaultSongCount, setDefaultSongCount] = useState(initialDraft?.defaultSongCount || 5);
   const [orderMode, setOrderMode] = useState(initialDraft?.orderMode || 'interleaved');
   const [excludeTapes, setExcludeTapes] = useState(true);
@@ -91,6 +104,21 @@ export default function FestivalBuilder({ user, setupStatus }) {
       loadPlaylists();
     }
   }, [user, targetMode]);
+
+  const infoArtist = useMemo(
+    () => artists.find((a) => a.id === infoArtistId) || null,
+    [artists, infoArtistId]
+  );
+
+  useEffect(() => {
+    const dialog = infoDialogRef.current;
+    if (!dialog) return;
+    if (infoArtist && !dialog.open) {
+      dialog.showModal();
+    } else if (!infoArtist && dialog.open) {
+      dialog.close();
+    }
+  }, [infoArtist]);
 
   async function loadPlaylists() {
     setLoadingPlaylists(true);
@@ -214,9 +242,48 @@ export default function FestivalBuilder({ user, setupStatus }) {
     setSources([]);
     setBuildResult(null);
     setBuildError('');
+    setInfoArtistId(null);
+  }
+
+  async function handleIdentifyArtists() {
+    const pending = artists.filter((a) => !a.actType);
+    const targets = pending.length > 0 ? pending : artists;
+    if (targets.length === 0) return;
+
+    setIdentifying(true);
+    setLineupError('');
+    try {
+      const data = await identifyFestivalArtists(targets.map((a) => a.name));
+      const infoMap = new Map(
+        (data.artists || []).map((item) => [item.name.toLowerCase(), item])
+      );
+      setArtists((prev) =>
+        prev.map((a) => {
+          const match = infoMap.get(a.name.toLowerCase());
+          if (!match) return a;
+          return {
+            ...a,
+            actType: match.actType,
+            genres: match.genres || [],
+            bio: match.bio || '',
+          };
+        })
+      );
+    } catch (err) {
+      setLineupError(err.message || 'Could not identify artists right now.');
+    } finally {
+      setIdentifying(false);
+    }
+  }
+
+  function handleDeselectDjOnly() {
+    setArtists((prev) =>
+      prev.map((a) => (a.actType === 'dj' ? { ...a, selected: false } : a))
+    );
   }
 
   const selectedArtists = artists.filter((a) => a.selected);
+  const selectedDjOnlyCount = selectedArtists.filter((a) => a.actType === 'dj').length;
   const estimatedSongs = selectedArtists.reduce((sum, a) => sum + a.songCount, 0);
 
   async function handleBuildFestival() {
@@ -486,12 +553,43 @@ export default function FestivalBuilder({ user, setupStatus }) {
           </div>
 
           <div className="track-card" style={{ marginBottom: '1.25rem' }}>
-            <div className="track-list-header">
+            <div className="track-list-header" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
               <span>
                 <strong>{selectedArtists.length}</strong> of {artists.length} artists selected (~
                 {estimatedSongs} songs max)
               </span>
-              <div style={{ display: 'flex', gap: '0.35rem' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                {geminiConfigured && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleIdentifyArtists}
+                    disabled={identifying}
+                    title="Fetch short bios, genres, and flag DJ-only vs Live/DJ hybrid acts"
+                  >
+                    {identifying ? (
+                      <>
+                        <Loader2 size={13} className="spin" />
+                        Identifying…
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={13} />
+                        Identify acts
+                      </>
+                    )}
+                  </button>
+                )}
+                {selectedDjOnlyCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleDeselectDjOnly}
+                    title="Unchecks DJ-only selectors while keeping Live & DJ hybrid acts (like Bonobo or DJ Shadow)"
+                  >
+                    Deselect {selectedDjOnlyCount} DJ-only
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -521,9 +619,31 @@ export default function FestivalBuilder({ user, setupStatus }) {
                     onChange={() => toggleArtist(artist.id)}
                     aria-label={`Include ${artist.name}`}
                   />
-                  <span className="festival-artist-name" title={artist.name}>
+                  <span className="festival-artist-name">
                     {artist.name}
+                    {artist.actType === 'dj' && (
+                      <span className="act-badge act-badge-dj" title="Primarily DJ sets">
+                        DJ
+                      </span>
+                    )}
+                    {artist.actType === 'hybrid' && (
+                      <span
+                        className="act-badge act-badge-hybrid"
+                        title="Known for both live shows and DJ sets"
+                      >
+                        Live/DJ
+                      </span>
+                    )}
                   </span>
+                  <button
+                    type="button"
+                    className="chip-icon-btn"
+                    onClick={() => setInfoArtistId(artist.id)}
+                    title={artist.bio || `More info about ${artist.name}`}
+                    aria-label={`Info about ${artist.name}`}
+                  >
+                    <Info size={14} />
+                  </button>
                   <input
                     type="number"
                     min={1}
@@ -536,8 +656,7 @@ export default function FestivalBuilder({ user, setupStatus }) {
                   />
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '0.2rem' }}
+                    className="chip-icon-btn"
                     onClick={() => removeArtist(artist.id)}
                     title="Remove artist"
                     aria-label={`Remove ${artist.name}`}
@@ -747,6 +866,111 @@ export default function FestivalBuilder({ user, setupStatus }) {
           </section>
         </>
       )}
+
+      {/* Artist Info Modal (progressive disclosure) */}
+      <dialog
+        ref={infoDialogRef}
+        className="playlist-dialog artist-info-dialog"
+        onCancel={() => setInfoArtistId(null)}
+        onClick={(e) => {
+          if (e.target === infoDialogRef.current) setInfoArtistId(null);
+        }}
+      >
+        {infoArtist && (
+          <div className="dialog-inner">
+            <div className="dialog-header" style={{ marginBottom: '0.75rem' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }}>
+                <h3 style={{ margin: 0 }}>{infoArtist.name}</h3>
+                {infoArtist.actType && infoArtist.actType !== 'unknown' && (
+                  <span
+                    className={`act-badge ${
+                      infoArtist.actType === 'dj'
+                        ? 'act-badge-dj'
+                        : infoArtist.actType === 'hybrid'
+                          ? 'act-badge-hybrid'
+                          : 'act-badge-live'
+                    }`}
+                  >
+                    {ACT_TYPE_LABEL[infoArtist.actType]}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setInfoArtistId(null)}
+                aria-label="Close artist info"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {infoArtist.genres?.length > 0 && (
+              <div className="track-tags" style={{ marginBottom: '0.65rem' }}>
+                {infoArtist.genres.map((g) => (
+                  <span key={g} className="tag">
+                    {g}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <p className="artist-info-bio">
+              {infoArtist.bio
+                ? infoArtist.bio
+                : geminiConfigured
+                  ? 'No description loaded yet. Click "Identify acts" above to fetch bios, genres, and Live/DJ badges for the whole lineup.'
+                  : 'Quick-check this artist on Spotify or setlist.fm below.'}
+            </p>
+
+            <div className="artist-info-links">
+              <a
+                href={`https://open.spotify.com/search/${encodeURIComponent(infoArtist.name)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-secondary btn-sm"
+              >
+                Hear on Spotify
+                <ExternalLink size={13} />
+              </a>
+              <a
+                href={`https://www.setlist.fm/search?query=${encodeURIComponent(infoArtist.name)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-secondary btn-sm"
+              >
+                Check setlist.fm
+                <ExternalLink size={13} />
+              </a>
+            </div>
+
+            <div className="dialog-actions" style={{ justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ color: '#fca5a5' }}
+                onClick={() => {
+                  removeArtist(infoArtist.id);
+                  setInfoArtistId(null);
+                }}
+              >
+                <Trash2 size={14} />
+                Remove
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  toggleArtist(infoArtist.id);
+                  setInfoArtistId(null);
+                }}
+              >
+                {infoArtist.selected ? 'Exclude from playlist' : 'Include in playlist'}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </div>
   );
 }

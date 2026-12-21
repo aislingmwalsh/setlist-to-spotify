@@ -18,7 +18,11 @@ import {
   searchArtists,
 } from './services/setlistfm.js';
 import { aggregateSetlists } from './services/aggregator.js';
-import { parseLineupText, searchFestivalLineup } from './services/gemini.js';
+import {
+  classifyFestivalArtists,
+  parseLineupText,
+  searchFestivalLineup,
+} from './services/gemini.js';
 import {
   appendTracksToPlaylist,
   buildAuthorizeUrl,
@@ -206,6 +210,16 @@ app.post('/api/festivals/parse', (req, res) => {
   const text = String(req.body?.text || '');
   const artists = parseLineupText(text);
   return res.json({ artists });
+});
+
+app.post('/api/festivals/identify', async (req, res, next) => {
+  try {
+    const artists = Array.isArray(req.body?.artists) ? req.body.artists : [];
+    const result = await classifyFestivalArtists(artists);
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
 });
 
 app.post('/api/festivals/playlist', async (req, res) => {

@@ -64,6 +64,13 @@ export function parseLineupText(text) {
   });
 }
 
+export function identifyFestivalArtists(artists) {
+  return requestJson('/api/festivals/identify', {
+    method: 'POST',
+    body: JSON.stringify({ artists }),
+  });
+}
+
 export async function buildFestivalPlaylistStream(payload, onEvent) {
   const response = await fetch('/api/festivals/playlist', {
     method: 'POST',

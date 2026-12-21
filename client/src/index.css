@@ -1098,3 +1098,66 @@ textarea {
     width: 100%;
   }
 }
+
+/* Artist info popover & Live/DJ badges */
+.act-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.08rem 0.42rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border-radius: 999px;
+  vertical-align: 1px;
+  line-height: 1.4;
+}
+
+.act-badge-dj {
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+}
+
+.act-badge-hybrid {
+  background: var(--encore-soft);
+  color: var(--encore);
+}
+
+.act-badge-live {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chip-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  padding: 0.22rem;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.chip-icon-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.artist-info-dialog {
+  width: min(calc(100% - 2rem), 420px);
+}
+
+.artist-info-bio {
+  margin: 0 0 1rem;
+  font-size: 0.92rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.artist-info-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

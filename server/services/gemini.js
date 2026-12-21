@@ -200,3 +200,88 @@ export async function searchFestivalLineup(query) {
     sources,
   };
 }
+
+const VALID_ACT_TYPES = new Set(['live', 'hybrid', 'dj', 'unknown']);
+
+export async function classifyFestivalArtists(artistNames) {
+  if (!config.geminiApiKey) {
+    const err = new Error(
+      'GEMINI_API_KEY is not configured. Add it to your environment variables to identify artists.'
+    );
+    err.status = 503;
+    err.code = 'GEMINI_NOT_CONFIGURED';
+    throw err;
+  }
+
+  const uniqueNames = dedupeArtists(Array.isArray(artistNames) ? artistNames : []).slice(0, 60);
+  if (uniqueNames.length === 0) {
+    return { artists: [] };
+  }
+
+  const prompt = [
+    `Classify each musical act below for someone building a festival playlist from their own songs.`,
+    `Artists:`,
+    uniqueNames.map((n, i) => `${i + 1}. ${n}`).join('\n'),
+    ``,
+    `Return ONLY a valid JSON object (no markdown fences, no extra prose) with this shape:`,
+    `{"artists":[{"name":"Exact Name From List","actType":"live","genres":["Genre 1","Genre 2"],"bio":"Concise 1-sentence description."}]}`,
+    ``,
+    `Rules for "actType" (be nuanced — never label producers with original albums as dj-only):`,
+    `- "live": Bands, solo singers, rappers, or electronic acts who primarily perform their own songs live.`,
+    `- "hybrid": Artists who release original albums/tracks AND are known for both live shows and DJ sets (e.g. Bonobo, DJ Shadow, Four Tet, Jamie xx, Caribou, Bicep).`,
+    `- "dj": Primarily club DJs/selectors whose sets mostly spin other artists' tracks rather than their own songs.`,
+    `- "unknown": If you are not sure who this act is.`,
+    ``,
+    `Keep "genres" to 1-2 short tags and "bio" under 16 words. Use the exact artist names from the input list.`,
+  ].join('\n');
+
+  // No google_search tool needed here — avoids free-tier search grounding 429 limits!
+  const response = await callGemini(prompt, { useSearch: false });
+
+  if (response.status === 429) {
+    const err = new Error('Gemini API rate limit reached. Please wait a moment and try again.');
+    err.status = 429;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    const err = new Error(`Gemini API error (${response.status}): ${text || response.statusText}`);
+    err.status = 502;
+    console.error('[Gemini classify error]', response.status, text);
+    throw err;
+  }
+
+  const data = await response.json();
+  const rawText = (data?.candidates?.[0]?.content?.parts || [])
+    .map((p) => p.text || '')
+    .join('\n')
+    .trim();
+
+  const parsed = extractJsonObject(rawText);
+  const rawList = Array.isArray(parsed?.artists) ? parsed.artists : [];
+
+  const byKey = new Map();
+  for (const item of rawList) {
+    const name = String(item?.name || '').trim();
+    if (!name) continue;
+    const rawType = String(item?.actType || 'unknown').toLowerCase().trim();
+    const actType = VALID_ACT_TYPES.has(rawType) ? rawType : 'unknown';
+    const genres = Array.isArray(item?.genres)
+      ? item.genres.map((g) => String(g || '').trim()).filter(Boolean).slice(0, 2)
+      : [];
+    const bio = String(item?.bio || '').trim().slice(0, 140);
+    byKey.set(name.toLowerCase(), { actType, genres, bio });
+  }
+
+  const artists = uniqueNames.map((name) => {
+    const info = byKey.get(name.toLowerCase()) || {
+      actType: 'unknown',
+      genres: [],
+      bio: '',
+    };
+    return { name, ...info };
+  });
+
+  return { artists };
+}
