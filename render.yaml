@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: setlist-to-spotify
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SETLIST_FM_API_KEY
+        sync: false
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: SPOTIFY_REDIRECT_URI
+        sync: false
