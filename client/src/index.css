@@ -989,17 +989,17 @@ textarea {
   list-style: none;
   margin: 0;
   padding: 0.85rem;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.55rem;
 }
 
 .festival-artist-chip {
-  display: grid;
-  grid-template-columns: auto 1fr auto auto;
+  display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.55rem 0.65rem;
+  max-width: 100%;
+  padding: 0.5rem 0.65rem;
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -1014,15 +1014,15 @@ textarea {
   accent-color: var(--accent);
   width: 15px;
   height: 15px;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
 .festival-artist-name {
   font-size: 0.88rem;
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .artist-count-input {
